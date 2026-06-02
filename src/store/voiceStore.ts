@@ -10,10 +10,11 @@ interface VoiceState {
   micOn: boolean
   peers: Map<string, PeerEntry>
   localStream: MediaStream | null
-  toggleMic: () => void
+  toggleMic: () => Promise<void>
   addPeer: (userId: string, peer: Instance, stream?: MediaStream | null) => void
   removePeer: (userId: string) => void
   setLocalStream: (stream: MediaStream | null) => void
+  replaceTracks: (newTrack: MediaStreamTrack | null) => void
   reset: () => void
 }
 
@@ -21,15 +22,34 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
   micOn: true,
   peers: new Map(),
   localStream: null,
-  toggleMic: () => {
-    const { micOn, localStream } = get()
+  toggleMic: async () => {
+    const { micOn, localStream, peers, replaceTracks } = get()
     const next = !micOn
-    if (localStream) {
-      localStream.getAudioTracks().forEach((track) => {
-        track.enabled = next
-      })
+
+    if (next) {
+      try {
+        const newStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false })
+        const newTrack = newStream.getAudioTracks()[0]
+        
+        if (localStream) {
+          localStream.getTracks().forEach((track) => track.stop())
+        }
+        
+        set({ localStream: newStream, micOn: true })
+        replaceTracks(newTrack)
+      } catch (_e) {
+        console.error('Failed to get microphone access')
+        set({ micOn: false })
+      }
+    } else {
+      const currentStream = get().localStream
+      if (currentStream) {
+        currentStream.getTracks().forEach((track) => track.stop())
+      }
+      
+      replaceTracks(null)
+      set({ micOn: false })
     }
-    set({ micOn: next })
   },
   addPeer: (userId, peer, stream = null) => {
     const next = new Map(get().peers)
@@ -53,6 +73,21 @@ export const useVoiceStore = create<VoiceState>()((set, get) => ({
       prev.getTracks().forEach((track) => track.stop())
     }
     set({ localStream: stream })
+  },
+  replaceTracks: (newTrack: MediaStreamTrack | null) => {
+    const { peers } = get()
+    peers.forEach((entry) => {
+      try {
+        const pc = (entry.peer as unknown as { _pc: RTCPeerConnection })._pc
+        if (!pc) return
+        
+        const senders = pc.getSenders()
+        const audioSender = senders.find((s) => s.track?.kind === 'audio')
+        if (audioSender) {
+          audioSender.replaceTrack(newTrack)
+        }
+      } catch (_e) { void _e }
+    })
   },
   reset: () => {
     const { localStream, peers } = get()
